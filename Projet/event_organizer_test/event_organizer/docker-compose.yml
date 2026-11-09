@@ -1,0 +1,48 @@
+name: event_organizer
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: local_only_password
+      POSTGRES_DB: eventsapp
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d eventsapp"]
+      interval: 3s
+      retries: 20
+  users:
+    build: ./services/users
+    environment: &env
+      DATABASE_URL: postgresql+psycopg://app:local_only_password@db:5432/eventsapp
+      JWT_SECRET: local-dev-secret-change-in-production
+      INTERNAL_API_KEY: local-dev-internal-key
+      RESET_DEV_MODE: "true"
+      PUBLIC_APP_URL: http://localhost:${EVENT_ORGANIZER_PORT:-8080}
+    depends_on: {db: {condition: service_healthy}}
+  events:
+    build: ./services/events
+    environment: *env
+    depends_on: {db: {condition: service_healthy}}
+  registrations:
+    build: ./services/registrations
+    environment:
+      <<: *env
+      EVENTS_URL: http://events:8000
+      USERS_URL: http://users:8000
+    depends_on: {db: {condition: service_healthy}, events: {condition: service_started}}
+  stats:
+    build: ./services/stats
+    environment:
+      JWT_SECRET: local-dev-secret-change-in-production
+      INTERNAL_API_KEY: local-dev-internal-key
+      EVENTS_URL: http://events:8000
+      REGISTRATIONS_URL: http://registrations:8000
+  frontend:
+    build: ./frontend
+  gateway:
+    image: nginx:1.27-alpine
+    ports: ['${EVENT_ORGANIZER_PORT:-8080}:80']
+    volumes: ['./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro']
+    depends_on: [frontend, users, events, registrations, stats]
+volumes: {pgdata: {}}

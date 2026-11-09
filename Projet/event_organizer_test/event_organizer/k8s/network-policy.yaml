@@ -1,0 +1,17 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny, namespace: agenda}
+spec: {podSelector: {}, policyTypes: [Ingress, Egress]}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-app, namespace: agenda}
+spec:
+ podSelector: {}
+ policyTypes: [Ingress, Egress]
+ ingress:
+ - from: [{podSelector: {}}, {namespaceSelector: {}}]
+ egress:
+ - to: [{podSelector: {}}]
+ - to: [{namespaceSelector: {}}]
+   ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]

@@ -1,0 +1,1 @@
+Le script DEMARRER.bat demande au systeme Windows un port TCP libre (port 0), puis le transmet a Docker Compose via .env. Le navigateur ouvre le port choisi. Les ports 8080 et 8081 ne sont pas requis. Si un autre processus occupe le port entre sa selection et le demarrage Docker (rare), relancez DEMARRER.bat. Le lancement Docker ne peut pas etre teste dans cet environnement.

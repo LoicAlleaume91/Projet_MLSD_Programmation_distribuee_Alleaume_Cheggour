@@ -1,0 +1,19 @@
+AGENDA EVENEMENTS - LANCEMENT SIMPLE SOUS WINDOWS
+
+PREREQUIS : Docker Desktop installe ET demarre.
+La premiere utilisation telecharge des images : Internet est necessaire.
+
+1. Decompresse tout le ZIP dans un dossier.
+2. Ouvre Docker Desktop et attends qu'il soit pret.
+3. Double-clique DEMARRER.bat.
+4. Le navigateur s'ouvre sur http://localhost:8080.
+5. Pour arreter les services, double-clique ARRETER.bat.
+
+En cas d'erreur, lance JOURNAUX.bat et envoie les messages affiches.
+Ne supprime pas les volumes Docker si tu veux conserver les donnees.
+
+IMPORTANT : Le lancement par double-clic ne supprime pas le besoin de
+Docker : ce projet est un projet universitaire microservices.
+Les conteneurs n'ont pas ete testes sur ta machine.
+Le deploiement Kubernetes est une etape distincte et n'est pas effectue
+par DEMARRER.bat.

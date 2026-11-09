@@ -1,0 +1,86 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+ name: agenda-frontend
+ namespace: event-organizer
+spec:
+ ingressClassName: nginx
+ rules:
+ - host: agenda.local
+   http:
+    paths:
+    - path: /
+      pathType: Prefix
+      backend: {service: {name: frontend, port: {number: 80}}}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+ name: agenda-events
+ namespace: event-organizer
+ annotations:
+  nginx.ingress.kubernetes.io/use-regex: "true"
+  nginx.ingress.kubernetes.io/rewrite-target: /$2
+spec:
+ ingressClassName: nginx
+ rules:
+ - host: agenda.local
+   http:
+    paths:
+    - path: /api/events(/|$)(.*)
+      pathType: ImplementationSpecific
+      backend: {service: {name: events, port: {number: 8000}}}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+ name: agenda-registrations
+ namespace: event-organizer
+ annotations:
+  nginx.ingress.kubernetes.io/use-regex: "true"
+  nginx.ingress.kubernetes.io/rewrite-target: /$2
+spec:
+ ingressClassName: nginx
+ rules:
+ - host: agenda.local
+   http:
+    paths:
+    - path: /api/registrations(/|$)(.*)
+      pathType: ImplementationSpecific
+      backend: {service: {name: registrations, port: {number: 8000}}}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+ name: agenda-users
+ namespace: event-organizer
+ annotations:
+  nginx.ingress.kubernetes.io/use-regex: "true"
+  nginx.ingress.kubernetes.io/rewrite-target: /$2
+spec:
+ ingressClassName: nginx
+ rules:
+ - host: agenda.local
+   http:
+    paths:
+    - path: /api/users(/|$)(.*)
+      pathType: ImplementationSpecific
+      backend: {service: {name: users, port: {number: 8000}}}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+ name: agenda-stats
+ namespace: event-organizer
+ annotations:
+  nginx.ingress.kubernetes.io/use-regex: "true"
+  nginx.ingress.kubernetes.io/rewrite-target: /$2
+spec:
+ ingressClassName: nginx
+ rules:
+ - host: agenda.local
+   http:
+    paths:
+    - path: /api/stats(/|$)(.*)
+      pathType: ImplementationSpecific
+      backend: {service: {name: stats, port: {number: 8000}}}
