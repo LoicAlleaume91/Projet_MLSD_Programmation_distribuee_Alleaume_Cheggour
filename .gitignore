@@ -1,0 +1,42 @@
+# --- Secrets et configuration locale ---
+.env
+.env.*
+!.env.example
+*.local.yaml
+*.local.yml
+secrets.yaml
+secrets.yml
+*.pem
+*.key
+*.p12
+*.pfx
+kubeconfig
+*.kubeconfig
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# --- Bases SQLite locales (valeur de repli de DATABASE_URL) ---
+*.db
+*.sqlite3
+
+# --- Java / Gradle (TP) ---
+.gradle/
+build/
+bin/
+*.class
+
+# --- Journaux, IDE et systeme ---
+*.log
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+desktop.ini
