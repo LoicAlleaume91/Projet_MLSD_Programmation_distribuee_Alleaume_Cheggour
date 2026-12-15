@@ -53,12 +53,14 @@ spec:
    securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
    containers:
    - name: events
-     image: VOTRE_DOCKERHUB/agenda-events:latest
+     image: loicalleaume/event-organizer:events
      ports: [{containerPort: 8000}]
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
      env:
      - name: JWT_SECRET
        valueFrom: {secretKeyRef: {name: agenda-secrets, key: JWT_SECRET}}
+     - name: INTERNAL_API_KEY
+       valueFrom: {secretKeyRef: {name: agenda-secrets, key: INTERNAL_API_KEY}}
      - name: POSTGRES_PASSWORD
        valueFrom: {secretKeyRef: {name: agenda-secrets, key: POSTGRES_PASSWORD}}
      - name: DATABASE_URL
@@ -82,12 +84,14 @@ spec:
    securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
    containers:
    - name: registrations
-     image: VOTRE_DOCKERHUB/agenda-registrations:latest
+     image: loicalleaume/event-organizer:registrations
      ports: [{containerPort: 8000}]
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
      env:
      - name: JWT_SECRET
        valueFrom: {secretKeyRef: {name: agenda-secrets, key: JWT_SECRET}}
+     - name: INTERNAL_API_KEY
+       valueFrom: {secretKeyRef: {name: agenda-secrets, key: INTERNAL_API_KEY}}
      - name: POSTGRES_PASSWORD
        valueFrom: {secretKeyRef: {name: agenda-secrets, key: POSTGRES_PASSWORD}}
      - name: DATABASE_URL
@@ -112,12 +116,14 @@ spec:
    securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
    containers:
    - name: users
-     image: VOTRE_DOCKERHUB/agenda-users:latest
+     image: racha000/event-organizer:users
      ports: [{containerPort: 8000}]
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
      env:
      - name: JWT_SECRET
        valueFrom: {secretKeyRef: {name: agenda-secrets, key: JWT_SECRET}}
+     - name: INTERNAL_API_KEY
+       valueFrom: {secretKeyRef: {name: agenda-secrets, key: INTERNAL_API_KEY}}
      - name: POSTGRES_PASSWORD
        valueFrom: {secretKeyRef: {name: agenda-secrets, key: POSTGRES_PASSWORD}}
      - name: DATABASE_URL
@@ -141,7 +147,7 @@ spec:
    securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
    containers:
    - name: stats
-     image: VOTRE_DOCKERHUB/agenda-stats:latest
+     image: loicalleaume/event-organizer:stats
      ports: [{containerPort: 8000}]
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
      env:
@@ -168,7 +174,7 @@ spec:
    securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
    containers:
    - name: frontend
-     image: VOTRE_DOCKERHUB/agenda-frontend:latest
+     image: loicalleaume/event-organizer:frontend
      ports: [{containerPort: 80}]
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
 ---

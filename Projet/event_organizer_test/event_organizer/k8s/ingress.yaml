@@ -2,7 +2,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
  name: agenda-frontend
- namespace: event-organizer
+ namespace: agenda
 spec:
  ingressClassName: nginx
  rules:
@@ -17,7 +17,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
  name: agenda-events
- namespace: event-organizer
+ namespace: agenda
  annotations:
   nginx.ingress.kubernetes.io/use-regex: "true"
   nginx.ingress.kubernetes.io/rewrite-target: /$2
@@ -35,7 +35,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
  name: agenda-registrations
- namespace: event-organizer
+ namespace: agenda
  annotations:
   nginx.ingress.kubernetes.io/use-regex: "true"
   nginx.ingress.kubernetes.io/rewrite-target: /$2
@@ -53,7 +53,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
  name: agenda-users
- namespace: event-organizer
+ namespace: agenda
  annotations:
   nginx.ingress.kubernetes.io/use-regex: "true"
   nginx.ingress.kubernetes.io/rewrite-target: /$2
@@ -71,7 +71,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
  name: agenda-stats
- namespace: event-organizer
+ namespace: agenda
  annotations:
   nginx.ingress.kubernetes.io/use-regex: "true"
   nginx.ingress.kubernetes.io/rewrite-target: /$2
