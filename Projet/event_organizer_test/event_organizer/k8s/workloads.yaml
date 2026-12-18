@@ -21,7 +21,7 @@ spec:
   metadata: {labels: {app: postgres}}
   spec:
    serviceAccountName: agenda-app
-   securityContext: {runAsNonRoot: true, runAsUser: 999, fsGroup: 999, seccompProfile: {type: RuntimeDefault}}
+   securityContext: {runAsNonRoot: true, runAsUser: 70, runAsGroup: 70, fsGroup: 70, seccompProfile: {type: RuntimeDefault}}
    containers:
    - name: postgres
      image: postgres:16-alpine
@@ -29,6 +29,7 @@ spec:
      env:
      - {name: POSTGRES_USER, value: app}
      - {name: POSTGRES_DB, value: eventsapp}
+     - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
      - name: POSTGRES_PASSWORD
        valueFrom: {secretKeyRef: {name: agenda-secrets, key: POSTGRES_PASSWORD}}
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
@@ -171,12 +172,24 @@ spec:
   metadata: {labels: {app: frontend}}
   spec:
    serviceAccountName: agenda-app
-   securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+   securityContext:
+    runAsNonRoot: true
+    runAsUser: 101
+    runAsGroup: 101
+    fsGroup: 101
+    seccompProfile: {type: RuntimeDefault}
+    sysctls: [{name: net.ipv4.ip_unprivileged_port_start, value: "0"}]
    containers:
    - name: frontend
      image: loicalleaume/event-organizer:frontend
      ports: [{containerPort: 80}]
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+     volumeMounts:
+     - {name: nginx-cache, mountPath: /var/cache/nginx}
+     - {name: nginx-run, mountPath: /run}
+   volumes:
+   - {name: nginx-cache, emptyDir: {}}
+   - {name: nginx-run, emptyDir: {}}
 ---
 apiVersion: v1
 kind: Service
