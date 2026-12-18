@@ -64,6 +64,7 @@ spec:
    - name: events
      image: loicalleaume/event-organizer:events
      ports: [{containerPort: 8000}]
+     readinessProbe: {httpGet: {path: /health, port: 8000}, initialDelaySeconds: 3, periodSeconds: 5, timeoutSeconds: 2, failureThreshold: 3}
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
      env:
      - name: JWT_SECRET
@@ -95,6 +96,7 @@ spec:
    - name: registrations
      image: loicalleaume/event-organizer:registrations
      ports: [{containerPort: 8000}]
+     readinessProbe: {httpGet: {path: /health, port: 8000}, initialDelaySeconds: 3, periodSeconds: 5, timeoutSeconds: 2, failureThreshold: 3}
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
      env:
      - name: JWT_SECRET
@@ -127,6 +129,7 @@ spec:
    - name: users
      image: racha000/event-organizer:users
      ports: [{containerPort: 8000}]
+     readinessProbe: {httpGet: {path: /health, port: 8000}, initialDelaySeconds: 3, periodSeconds: 5, timeoutSeconds: 2, failureThreshold: 3}
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
      env:
      - name: JWT_SECRET
@@ -158,6 +161,7 @@ spec:
    - name: stats
      image: loicalleaume/event-organizer:stats
      ports: [{containerPort: 8000}]
+     readinessProbe: {httpGet: {path: /health, port: 8000}, initialDelaySeconds: 3, periodSeconds: 5, timeoutSeconds: 2, failureThreshold: 3}
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
      env:
      - name: JWT_SECRET
@@ -191,6 +195,7 @@ spec:
    - name: frontend
      image: loicalleaume/event-organizer:frontend
      ports: [{containerPort: 80}]
+     readinessProbe: {httpGet: {path: /, port: 80}, initialDelaySeconds: 3, periodSeconds: 5, timeoutSeconds: 2, failureThreshold: 3}
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
      volumeMounts:
      - {name: nginx-cache, mountPath: /var/cache/nginx}
