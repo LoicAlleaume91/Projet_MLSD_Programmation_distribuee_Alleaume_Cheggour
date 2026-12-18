@@ -32,6 +32,14 @@ spec:
      - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
      - name: POSTGRES_PASSWORD
        valueFrom: {secretKeyRef: {name: agenda-secrets, key: POSTGRES_PASSWORD}}
+     # TCP 127.0.0.1 obligatoire : pendant l'init, le serveur temporaire n'ecoute que sur le socket Unix
+     readinessProbe:
+       exec:
+         command: ["sh", "-c", "pg_isready -h 127.0.0.1 -p 5432 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+       initialDelaySeconds: 5
+       periodSeconds: 5
+       timeoutSeconds: 3
+       failureThreshold: 6
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
      volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
    volumes: [{name: data, persistentVolumeClaim: {claimName: postgres-data}}]
