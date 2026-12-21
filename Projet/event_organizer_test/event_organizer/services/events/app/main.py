@@ -1,3 +1,4 @@
+import os
 from datetime import datetime, timezone
 from fastapi import FastAPI, Depends, HTTPException, Header, Query
 from pydantic import BaseModel, Field, model_validator
