@@ -1,0 +1,71 @@
+# Point d'entree HTTP : la gateway nginx de Loic (gateway/nginx.conf, inchangee)
+# precedee d'un bloc d'entree K8s qui bloque les routes /api/<service>/internal.
+#
+#   Service gateway:80 -> pod:8080 [bloc d'entree, filtre /internal] -> 127.0.0.1:80 [nginx.conf de Loic]
+#
+# La ConfigMap gateway-routes n'est pas versionnee ici : elle est generee a partir de
+# gateway/nginx.conf (cle nginx.conf), pour ne jamais diverger de la configuration de Loic.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: gateway-edge, namespace: agenda}
+data:
+  edge.conf: |
+    # Seul port expose par le Service. Le reste est transmis tel quel a la conf de Loic (port 80).
+    # La regex porte sur l'URI normalisee par nginx (%XX decodes, // fusionnes, ./ et ../ resolus).
+    server {
+      listen 8080;
+      server_tokens off;
+      location ~* ^/api/[^/]+/internal(/|$) {
+        default_type application/json;
+        return 404 '{"detail":"Route API inconnue"}';
+      }
+      location = /healthz { access_log off; default_type text/plain; return 200 'ok'; }
+      location / { proxy_pass http://127.0.0.1:80; }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gateway, namespace: agenda}
+spec:
+ replicas: 1
+ selector: {matchLabels: {app: gateway}}
+ template:
+  metadata: {labels: {app: gateway}}
+  spec:
+   serviceAccountName: agenda-app
+   securityContext:
+    runAsNonRoot: true
+    runAsUser: 101
+    runAsGroup: 101
+    fsGroup: 101
+    seccompProfile: {type: RuntimeDefault}
+    sysctls: [{name: net.ipv4.ip_unprivileged_port_start, value: "0"}]
+   containers:
+   - name: gateway
+     image: nginx:1.30-alpine
+     ports: [{name: http, containerPort: 8080}]
+     securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities: {drop: [ALL]}
+     readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 5}
+     livenessProbe: {httpGet: {path: /healthz, port: 8080}, initialDelaySeconds: 10, periodSeconds: 10}
+     volumeMounts:
+     - {name: conf, mountPath: /etc/nginx/conf.d, readOnly: true}
+     - {name: cache, mountPath: /var/cache/nginx}
+     - {name: run, mountPath: /run}
+     - {name: tmp, mountPath: /tmp}
+   volumes:
+   - name: conf
+     projected:
+      sources:
+      - configMap: {name: gateway-routes, items: [{key: nginx.conf, path: default.conf}]}
+      - configMap: {name: gateway-edge, items: [{key: edge.conf, path: edge.conf}]}
+   - {name: cache, emptyDir: {}}
+   - {name: run, emptyDir: {}}
+   - {name: tmp, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: gateway, namespace: agenda}
+spec: {selector: {app: gateway}, ports: [{name: http, port: 80, targetPort: 8080}]}

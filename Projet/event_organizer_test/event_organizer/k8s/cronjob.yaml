@@ -1,0 +1,37 @@
+# Nettoyage quotidien des invitations (en attente expirees, refusees depuis 30 jours).
+# Les regles metier ne dependent pas de ce Job : l'expiration est verifiee a chaque requete.
+# Meme image et meme base que registrations ; conforme a Pod Security 'restricted'.
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: invitation-cleanup, namespace: agenda, labels: {app: invitation-cleanup}}
+spec:
+ schedule: "15 3 * * *"
+ timeZone: Europe/Paris
+ concurrencyPolicy: Forbid
+ startingDeadlineSeconds: 3600
+ successfulJobsHistoryLimit: 3
+ failedJobsHistoryLimit: 3
+ jobTemplate:
+  spec:
+   backoffLimit: 2
+   activeDeadlineSeconds: 300
+   ttlSecondsAfterFinished: 86400
+   template:
+    metadata: {labels: {app: invitation-cleanup}}
+    spec:
+     serviceAccountName: agenda-app
+     automountServiceAccountToken: false
+     restartPolicy: Never
+     securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+     containers:
+     - name: cleanup
+       image: racha000/event-organizer:registrations-v2
+       command: ["python", "-m", "app.cleanup"]
+       securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+       resources: {requests: {cpu: 10m, memory: 64Mi}, limits: {memory: 256Mi}}
+       env:
+       - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+       - name: POSTGRES_PASSWORD
+         valueFrom: {secretKeyRef: {name: agenda-secrets, key: POSTGRES_PASSWORD}}
+       - name: DATABASE_URL
+         value: postgresql+psycopg://app:$(POSTGRES_PASSWORD)@postgres:5432/eventsapp

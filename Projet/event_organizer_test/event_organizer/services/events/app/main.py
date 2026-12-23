@@ -1,8 +1,12 @@
+import os
+import secrets
 from datetime import datetime, timezone
+import httpx
+import jwt
 from fastapi import FastAPI, Depends, HTTPException, Header, Query
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import Column, Integer, String, DateTime, Text, UniqueConstraint
-from .common import Base, engine, Session, user_id, admin_or_owner
+from .common import Base, engine, Session, user_id, admin_or_owner, SECRET
 app=FastAPI(title='Événements')
 class Event(Base):
  __tablename__='events'
@@ -27,11 +31,30 @@ def list_events(category:str|None=None,organizer_id:str|None=None):
   if category:q=q.filter(Event.category==category)
   if organizer_id:q=q.filter(Event.organizer_id==organizer_id)
   return [serialize(e) for e in q.order_by(Event.start_at).all() if e.visibility=='public']
+REGISTRATIONS=os.getenv('REGISTRATIONS_URL','http://registrations:8000')
+def internal_key():return os.getenv('INTERNAL_API_KEY','local-dev-internal-key')
+def optional_uid(authorization):
+ # Jeton facultatif : un evenement public reste lisible sans authentification.
+ if not authorization or not authorization.startswith('Bearer '):return None
+ try:return jwt.decode(authorization[7:],SECRET,algorithms=['HS256'])['sub']
+ except Exception:return None
+def can_read(db,e,authorization,x_internal_key):
+ # Evenement prive : services internes (cle), organisateurs, inscrits et invitations acceptees.
+ if e.visibility!='private' or secrets.compare_digest(x_internal_key or '',internal_key()):return True
+ uid=optional_uid(authorization)
+ if uid is None:return False
+ if str(uid)==str(e.organizer_id) or db.query(Coorganizer).filter_by(event_id=e.id,user_id=str(uid)).first():return True
+ try:
+  # Route interne de registrations qui ne rappelle jamais events : pas de boucle.
+  r=httpx.get(f'{REGISTRATIONS}/internal/events/{e.id}/members/{uid}',headers={'X-Internal-Key':internal_key()},timeout=5)
+  r.raise_for_status();return bool(r.json().get('allowed'))
+ except (httpx.HTTPError,ValueError):raise HTTPException(503,'Service inscriptions indisponible')
 @app.get('/events/{event_id}')
-def get_event(event_id:int):
+def get_event(event_id:int,authorization:str|None=Header(default=None),x_internal_key:str|None=Header(default=None)):
  with Session() as db:
   e=db.get(Event,event_id)
-  if not e:raise HTTPException(404,'Événement introuvable')
+  # 404 identique pour un evenement inexistant ou prive non autorise : pas de fuite d'existence.
+  if not e or not can_read(db,e,authorization,x_internal_key):raise HTTPException(404,'Événement introuvable')
   return serialize(e)
 @app.post('/events',status_code=201)
 def create_event(data:Payload,uid=Depends(user_id)):
@@ -59,10 +82,10 @@ def check_organizer(db,event,uid):
 class AddOrganizer(BaseModel):
  user_id:int
 @app.get('/events/{event_id}/organizers')
-def list_organizers(event_id:int):
+def list_organizers(event_id:int,authorization:str|None=Header(default=None),x_internal_key:str|None=Header(default=None)):
  with Session() as db:
   e=db.get(Event,event_id)
-  if not e:raise HTTPException(404,'Événement introuvable')
+  if not e or not can_read(db,e,authorization,x_internal_key):raise HTTPException(404,'Événement introuvable')
   return [int(e.organizer_id)]+[int(c.user_id) for c in db.query(Coorganizer).filter_by(event_id=event_id).all()]
 @app.post('/events/{event_id}/organizers',status_code=201)
 def add_organizer(event_id:int,data:AddOrganizer,uid=Depends(user_id)):

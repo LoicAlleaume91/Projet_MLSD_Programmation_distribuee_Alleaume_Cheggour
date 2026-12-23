@@ -114,7 +114,8 @@ def remove_friend(friendship_id:int,uid=Depends(user_id)):
   if int(uid) not in (f.sender_id,f.receiver_id):raise HTTPException(403,'Action interdite')
   db.delete(f);db.commit()
 @app.get('/internal/friends/{user_id_a}/{user_id_b}')
-def are_friends(user_id_a:int,user_id_b:int):
+def are_friends(user_id_a:int,user_id_b:int,x_internal_key:str|None=Header(default=None)):
+ if not secrets.compare_digest(x_internal_key or '',os.getenv('INTERNAL_API_KEY','local-dev-internal-key')):raise HTTPException(403,'Interdit')
  with Session() as db:
   f=db.query(Friendship).filter(Friendship.status=='accepted').filter(or_((Friendship.sender_id==user_id_a)&(Friendship.receiver_id==user_id_b),(Friendship.sender_id==user_id_b)&(Friendship.receiver_id==user_id_a))).first()
   return {'friends':bool(f)}
