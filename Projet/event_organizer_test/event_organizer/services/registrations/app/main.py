@@ -1,18 +1,52 @@
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import httpx
 from fastapi import FastAPI, Depends, HTTPException, Header
-from sqlalchemy import Column, Integer, String, UniqueConstraint, DateTime, Text
+from sqlalchemy import Column, Integer, String, UniqueConstraint, DateTime, Text, text
+from sqlalchemy.exc import IntegrityError
 from .common import Base,engine,Session,user_id
 app=FastAPI(title='Inscriptions')
 EVENTS=os.getenv('EVENTS_URL','http://localhost:8001')
 USERS=os.getenv('USERS_URL','http://users:8000')
+# Regles des invitations : une invitation en attente expire apres 10 jours (au plus tard au debut
+# de l'evenement) ; une invitation refusee bloque un nouvel envoi pendant 30 jours.
+INVITE_TTL=timedelta(days=int(os.getenv('INVITE_TTL_DAYS','10')))
+DECLINED_RETENTION=timedelta(days=int(os.getenv('DECLINED_RETENTION_DAYS','30')))
+EVENT_LOCK_NAMESPACE=7341  # espace des verrous consultatifs PostgreSQL propre a ce service
+def utcnow():return datetime.now(timezone.utc)
+def aware(value):
+ # SQLite renvoie des dates sans fuseau : elles sont stockees en UTC.
+ return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
+def lock_event(db,event_id):
+ # Serialise les inscriptions et invitations d'un meme evenement jusqu'a la fin de la transaction.
+ if engine.dialect.name=='postgresql':
+  db.execute(text('SELECT pg_advisory_xact_lock(CAST(:ns AS integer), CAST(:id AS integer))'),{'ns':EVENT_LOCK_NAMESPACE,'id':event_id})
+def fetch_event(event_id):
+ try:
+  response=httpx.get(f'{EVENTS}/events/{event_id}',timeout=5)
+  if response.status_code==404:raise HTTPException(404,'Événement introuvable')
+  response.raise_for_status();return response.json()
+ except HTTPException:raise
+ except httpx.HTTPError:raise HTTPException(503,'Service événements indisponible')
+def fetch_organizers(event_id):
+ try:
+  response=httpx.get(f'{EVENTS}/events/{event_id}/organizers',timeout=5)
+  if response.status_code==404:raise HTTPException(404,'Événement introuvable')
+  response.raise_for_status();return {str(x) for x in response.json()}
+ except HTTPException:raise
+ except httpx.HTTPError:raise HTTPException(503,'Service événements indisponible')
+def event_start(event):return aware(datetime.fromisoformat(str(event['start_at'])))
 class Registration(Base):
  __tablename__='registrations';__table_args__=(UniqueConstraint('event_id','user_id'),)
  id=Column(Integer,primary_key=True);event_id=Column(Integer,nullable=False);user_id=Column(String(50),nullable=False)
 class Invitation(Base):
  __tablename__='invitations';__table_args__=(UniqueConstraint('event_id','invitee_id'),)
- id=Column(Integer,primary_key=True);event_id=Column(Integer,nullable=False);inviter_id=Column(String(50),nullable=False);invitee_id=Column(String(50),nullable=False);status=Column(String(20),default='pending')
+ id=Column(Integer,primary_key=True);event_id=Column(Integer,nullable=False);inviter_id=Column(String(50),nullable=False);invitee_id=Column(String(50),nullable=False);status=Column(String(20),nullable=False,default='pending')
+ created_at=Column(DateTime(timezone=True),nullable=False,default=utcnow);expires_at=Column(DateTime(timezone=True),nullable=False);responded_at=Column(DateTime(timezone=True),nullable=True)
+def invitation_state(inv,now,start=None):
+ # Le statut "expired" n'est jamais stocke : il est calcule, donc valable sans attendre le nettoyage.
+ if inv.status=='pending' and (now>=aware(inv.expires_at) or (start is not None and now>=start)):return 'expired'
+ return inv.status
 class Availability(Base):
  __tablename__='availabilities';__table_args__=(UniqueConstraint('event_id','user_id','slot'),)
  id=Column(Integer,primary_key=True);event_id=Column(Integer,nullable=False);user_id=Column(String(50),nullable=False);slot=Column(String(40),nullable=False)
@@ -44,7 +78,7 @@ def event_participants(event_id:int,uid=Depends(user_id)):
  with Session() as db:
   members=db.query(Registration).filter_by(event_id=event_id).all()
   member_ids={r.user_id for r in members}
-  invited=db.query(Invitation).filter_by(event_id=event_id,invitee_id=str(uid)).first()
+  invited=db.query(Invitation).filter_by(event_id=event_id,invitee_id=str(uid),status='accepted').first()
   if event.get('visibility')=='private' and str(uid) not in organizers|member_ids and not invited:
    raise HTTPException(403,'Accès réservé aux personnes invitées')
   departures=db.query(Departure).filter_by(event_id=event_id).order_by(Departure.id.desc()).limit(30).all()
@@ -60,16 +94,22 @@ def event_participants(event_id:int,uid=Depends(user_id)):
 
 @app.post('/registrations/{event_id}',status_code=201)
 def register(event_id:int,uid=Depends(user_id)):
- try:
-  response=httpx.get(f'{EVENTS}/events/{event_id}',timeout=5)
-  if response.status_code==404:raise HTTPException(404,'Événement introuvable')
-  response.raise_for_status();event=response.json()
- except HTTPException:raise
- except httpx.HTTPError:raise HTTPException(503,'Service événements indisponible')
+ event=fetch_event(event_id)
+ organizers=fetch_organizers(event_id) if event.get('visibility')=='private' else set()
  with Session() as db:
+  lock_event(db,event_id)
+  if event.get('visibility')=='private' and str(uid) not in organizers:
+   # Evenement prive : organisateurs, coorganisateurs et invitations acceptees uniquement.
+   inv=db.query(Invitation).filter_by(event_id=event_id,invitee_id=str(uid)).first()
+   if inv is None or inv.status!='accepted':
+    if inv is not None and invitation_state(inv,utcnow(),event_start(event))=='pending':raise HTTPException(403,'Acceptez d’abord votre invitation')
+    raise HTTPException(403,'Accès réservé aux personnes invitées')
   if db.query(Registration).filter_by(event_id=event_id,user_id=str(uid)).first():raise HTTPException(409,'Déjà inscrit')
   if event['capacity'] is not None and db.query(Registration).filter_by(event_id=event_id).count()>=event['capacity']:raise HTTPException(409,'Événement complet')
-  r=Registration(event_id=event_id,user_id=str(uid));db.add(r);db.commit();db.refresh(r)
+  r=Registration(event_id=event_id,user_id=str(uid));db.add(r)
+  try:db.commit()
+  except IntegrityError:db.rollback();raise HTTPException(409,'Déjà inscrit')
+  db.refresh(r)
   return {'id':r.id,'event_id':r.event_id,'user_id':r.user_id}
 @app.delete('/registrations/{event_id}',status_code=204)
 def unregister(event_id:int,uid=Depends(user_id)):
@@ -86,21 +126,35 @@ class AvailabilityPayload(BaseModel):
  slots:list[str]
 @app.post('/invitations/{event_id}',status_code=201)
 def invite(event_id:int,data:InvitePayload,uid=Depends(user_id)):
- try:
-  response=httpx.get(f'{EVENTS}/events/{event_id}/organizers',timeout=5);response.raise_for_status()
-  if int(uid) not in response.json():raise HTTPException(403,'Seuls les organisateurs invitent')
- except HTTPException:raise
- except httpx.HTTPError:raise HTTPException(503,'Service événements indisponible')
+ event=fetch_event(event_id)
+ if str(uid) not in fetch_organizers(event_id):raise HTTPException(403,'Seuls les organisateurs invitent')
  if data.invitee_id==int(uid):raise HTTPException(400,'Impossible de s’inviter soi-même')
+ now=utcnow();start=event_start(event);invitee=str(data.invitee_id)
+ if start<=now:raise HTTPException(400,'L’événement a déjà commencé')
  with Session() as db:
-  if db.query(Invitation).filter_by(event_id=event_id,invitee_id=str(data.invitee_id)).first():raise HTTPException(409,'Invitation déjà envoyée')
-  inv=Invitation(event_id=event_id,inviter_id=str(uid),invitee_id=str(data.invitee_id));db.add(inv);db.commit();db.refresh(inv);return {'id':inv.id,'status':inv.status}
+  lock_event(db,event_id)
+  if db.query(Registration).filter_by(event_id=event_id,user_id=invitee).first():raise HTTPException(409,'Cette personne participe déjà à l’événement')
+  old=db.query(Invitation).filter_by(event_id=event_id,invitee_id=invitee).first()
+  if old is not None:
+   state=invitation_state(old,now,start)
+   if state=='accepted':raise HTTPException(409,'Invitation déjà acceptée')
+   if state=='pending':raise HTTPException(409,'Invitation déjà envoyée, en attente jusqu’au '+aware(old.expires_at).isoformat())
+   if state=='declined':
+    retry_at=aware(old.responded_at or old.created_at)+DECLINED_RETENTION
+    if now<retry_at:raise HTTPException(409,'Invitation refusée récemment, nouvel envoi possible à partir du '+retry_at.isoformat())
+   # Invitation expiree ou refusee depuis au moins 30 jours : remplacee dans la meme transaction.
+   db.delete(old);db.flush()
+  inv=Invitation(event_id=event_id,inviter_id=str(uid),invitee_id=invitee,status='pending',created_at=now,expires_at=min(now+INVITE_TTL,start));db.add(inv)
+  try:db.commit()
+  except IntegrityError:db.rollback();raise HTTPException(409,'Invitation déjà envoyée')
+  db.refresh(inv);return {'id':inv.id,'status':inv.status,'expires_at':inv.expires_at}
 @app.get('/invitations/me')
 def my_invitations(uid=Depends(user_id)):
  # The registrations service owns invitations; display fields are fetched via REST
  # from the events and users services, not through their database tables.
  with Session() as db:
-  invitations=[{'id':i.id,'event_id':i.event_id,'inviter_id':i.inviter_id,'status':i.status} for i in db.query(Invitation).filter_by(invitee_id=str(uid)).all()]
+  now=utcnow()
+  invitations=[{'id':i.id,'event_id':i.event_id,'inviter_id':i.inviter_id,'status':invitation_state(i,now),'expires_at':i.expires_at,'responded_at':i.responded_at} for i in db.query(Invitation).filter_by(invitee_id=str(uid)).all()]
  with httpx.Client(timeout=5) as client:
   for invitation in invitations:
    try:
@@ -110,6 +164,7 @@ def my_invitations(uid=Depends(user_id)):
      invitation['event_title']=event['title']
      invitation['event_start_at']=event['start_at']
      invitation['event_location']=event['location']
+     if invitation['status']=='pending' and event_start(event)<=utcnow():invitation['status']='expired'
     else:invitation['event_title']='Événement indisponible'
    except httpx.HTTPError:invitation['event_title']='Événement indisponible'
    try:
@@ -128,18 +183,31 @@ def respond(invitation_id:int,accept:bool,uid=Depends(user_id)):
  with Session() as db:
   i=db.get(Invitation,invitation_id)
   if not i:raise HTTPException(404,'Invitation introuvable')
-  if i.invitee_id!=str(uid) or i.status!='pending':raise HTTPException(403,'Réponse non autorisée')
-  if accept:
-   response=httpx.get(f'{EVENTS}/events/{i.event_id}',timeout=5)
-   if response.status_code!=200:raise HTTPException(404,'Événement introuvable')
-   event=response.json()
-   if event['capacity'] is not None and db.query(Registration).filter_by(event_id=i.event_id).count()>=event['capacity']:raise HTTPException(409,'Événement complet')
-   if not db.query(Registration).filter_by(event_id=i.event_id,user_id=str(uid)).first():db.add(Registration(event_id=i.event_id,user_id=str(uid)))
-  i.status='accepted' if accept else 'declined';db.commit();return {'status':i.status}
+  if i.invitee_id!=str(uid):raise HTTPException(403,'Réponse non autorisée')
+  event_id=i.event_id
+ event=fetch_event(event_id)
+ with Session() as db:
+  # Meme verrou que register() : l'acceptation et l'inscription sont atomiques et la capacite respectee.
+  lock_event(db,event_id)
+  i=db.query(Invitation).filter_by(id=invitation_id).with_for_update().first()
+  if not i:raise HTTPException(404,'Invitation introuvable')
+  if i.status!='pending':raise HTTPException(409,'Invitation déjà traitée')
+  now=utcnow()
+  if invitation_state(i,now,event_start(event))=='expired':raise HTTPException(410,'Invitation expirée')
+  if accept and not db.query(Registration).filter_by(event_id=event_id,user_id=str(uid)).first():
+   if event['capacity'] is not None and db.query(Registration).filter_by(event_id=event_id).count()>=event['capacity']:raise HTTPException(409,'Événement complet')
+   db.add(Registration(event_id=event_id,user_id=str(uid)))
+  i.status='accepted' if accept else 'declined';i.responded_at=now
+  try:db.commit()
+  except IntegrityError:db.rollback();raise HTTPException(409,'Invitation déjà traitée')
+  return {'status':i.status}
 @app.put('/availability/{event_id}')
 def save_availability(event_id:int,data:AvailabilityPayload,uid=Depends(user_id)):
  if len(data.slots)>30:raise HTTPException(400,'30 créneaux maximum')
+ organizers=fetch_organizers(event_id)
  with Session() as db:
+  # Organisateurs, coorganisateurs et participants inscrits uniquement.
+  if str(uid) not in organizers and not db.query(Registration).filter_by(event_id=event_id,user_id=str(uid)).first():raise HTTPException(403,'Réservé aux organisateurs et participants inscrits')
   db.query(Availability).filter_by(event_id=event_id,user_id=str(uid)).delete()
   for slot in set(data.slots):
    try:datetime.fromisoformat(slot)
@@ -148,9 +216,8 @@ def save_availability(event_id:int,data:AvailabilityPayload,uid=Depends(user_id)
   db.commit();return {'slots':list(set(data.slots))}
 @app.get('/availability/{event_id}')
 def availability_summary(event_id:int,uid=Depends(user_id)):
+ if str(uid) not in fetch_organizers(event_id):raise HTTPException(403,'Réservé aux organisateurs')
  with Session() as db:
-  allowed=db.query(Invitation).filter_by(event_id=event_id,invitee_id=str(uid)).first() or db.query(Invitation).filter_by(event_id=event_id,inviter_id=str(uid)).first()
-  if not allowed:raise HTTPException(403,'Réservé aux invités et organisateurs ayant envoyé une invitation')
   counts={}
   for a in db.query(Availability).filter_by(event_id=event_id).all():counts[a.slot]=counts.get(a.slot,0)+1
   return [{'slot':k,'available':v} for k,v in sorted(counts.items(),key=lambda t:(-t[1],t[0]))]
@@ -216,8 +283,8 @@ def event_access(event_id,uid):
  if str(uid) in organizers:return True
  with Session() as db:
   if db.query(Registration).filter_by(event_id=event_id,user_id=str(uid)).first():return False
-  if db.query(Invitation).filter_by(event_id=event_id,invitee_id=str(uid)).first():return False
- raise HTTPException(403,'Réservé aux participants et invités')
+  if db.query(Invitation).filter_by(event_id=event_id,invitee_id=str(uid),status='accepted').first():return False
+ raise HTTPException(403,'Réservé aux participants et invités ayant accepté')
 
 @app.get('/social/{event_id}/messages')
 def get_messages(event_id:int,uid=Depends(user_id)):
