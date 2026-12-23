@@ -14,6 +14,7 @@ INVITE_TTL=timedelta(days=int(os.getenv('INVITE_TTL_DAYS','10')))
 DECLINED_RETENTION=timedelta(days=int(os.getenv('DECLINED_RETENTION_DAYS','30')))
 EVENT_LOCK_NAMESPACE=7341  # espace des verrous consultatifs PostgreSQL propre a ce service
 def utcnow():return datetime.now(timezone.utc)
+def internal_headers():return {'X-Internal-Key':os.getenv('INTERNAL_API_KEY','local-dev-internal-key')}
 def aware(value):
  # SQLite renvoie des dates sans fuseau : elles sont stockees en UTC.
  return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
@@ -23,14 +24,14 @@ def lock_event(db,event_id):
   db.execute(text('SELECT pg_advisory_xact_lock(CAST(:ns AS integer), CAST(:id AS integer))'),{'ns':EVENT_LOCK_NAMESPACE,'id':event_id})
 def fetch_event(event_id):
  try:
-  response=httpx.get(f'{EVENTS}/events/{event_id}',timeout=5)
+  response=httpx.get(f'{EVENTS}/events/{event_id}',headers=internal_headers(),timeout=5)
   if response.status_code==404:raise HTTPException(404,'Événement introuvable')
   response.raise_for_status();return response.json()
  except HTTPException:raise
  except httpx.HTTPError:raise HTTPException(503,'Service événements indisponible')
 def fetch_organizers(event_id):
  try:
-  response=httpx.get(f'{EVENTS}/events/{event_id}/organizers',timeout=5)
+  response=httpx.get(f'{EVENTS}/events/{event_id}/organizers',headers=internal_headers(),timeout=5)
   if response.status_code==404:raise HTTPException(404,'Événement introuvable')
   response.raise_for_status();return {str(x) for x in response.json()}
  except HTTPException:raise
@@ -56,21 +57,22 @@ class Departure(Base):
 @app.get('/health')
 def health():return {'status':'ok'}
 @app.get('/registrations')
-def registrations(event_id:int|None=None,user_id:str|None=None):
+def registrations(event_id:int|None=None,user_id:str|None=None,uid=Depends(user_id)):
+ # Authentification obligatoire : chacun ne lit que ses propres inscriptions (utilise par stats).
+ if user_id is not None and str(user_id)!=str(uid):raise HTTPException(403,'Accès limité à vos propres inscriptions')
  with Session() as db:
-  q=db.query(Registration)
+  q=db.query(Registration).filter_by(user_id=str(uid))
   if event_id is not None:q=q.filter_by(event_id=event_id)
-  if user_id is not None:q=q.filter_by(user_id=user_id)
   return [{'id':r.id,'event_id':r.event_id,'user_id':r.user_id} for r in q.all()]
 @app.get('/events/{event_id}/participants')
 def event_participants(event_id:int,uid=Depends(user_id)):
  # Membership and event access are verified before returning identities.
  try:
-  event_response=httpx.get(f'{EVENTS}/events/{event_id}',timeout=5)
+  event_response=httpx.get(f'{EVENTS}/events/{event_id}',headers=internal_headers(),timeout=5)
   if event_response.status_code==404:raise HTTPException(404,'Événement introuvable')
   event_response.raise_for_status()
   event=event_response.json()
-  org_response=httpx.get(f'{EVENTS}/events/{event_id}/organizers',timeout=5)
+  org_response=httpx.get(f'{EVENTS}/events/{event_id}/organizers',headers=internal_headers(),timeout=5)
   org_response.raise_for_status()
   organizers={str(x) for x in org_response.json()}
  except HTTPException:raise
@@ -158,7 +160,7 @@ def my_invitations(uid=Depends(user_id)):
  with httpx.Client(timeout=5) as client:
   for invitation in invitations:
    try:
-    event_response=client.get(f"{EVENTS}/events/{invitation['event_id']}")
+    event_response=client.get(f"{EVENTS}/events/{invitation['event_id']}",headers=internal_headers())
     if event_response.status_code==200:
      event=event_response.json()
      invitation['event_title']=event['title']
@@ -254,6 +256,17 @@ def purge_user_data(target_user_id: int, x_internal_key: str | None = Header(def
  return {"status":"ok"}
 
 
+@app.get('/internal/events/{event_id}/members/{member_id}')
+def internal_event_member(event_id:int,member_id:str,x_internal_key:str|None=Header(default=None)):
+ # Appelee par events pour un evenement prive. Lecture en base uniquement, aucun appel a events.
+ import secrets
+ if not secrets.compare_digest(x_internal_key or '', os.getenv('INTERNAL_API_KEY','local-dev-internal-key')):
+  raise HTTPException(403,'Interdit')
+ with Session() as db:
+  allowed=db.query(Registration).filter_by(event_id=event_id,user_id=str(member_id)).first() is not None or db.query(Invitation).filter_by(event_id=event_id,invitee_id=str(member_id),status='accepted').first() is not None
+ return {'allowed':allowed}
+
+
 # Discussions et propositions de modification, conservées dans PostgreSQL.
 from sqlalchemy import Text
 from pydantic import Field
@@ -274,7 +287,7 @@ class DecisionPayload(BaseModel):
 
 def event_access(event_id,uid):
  try:
-  response=httpx.get(f'{EVENTS}/events/{event_id}/organizers',timeout=5)
+  response=httpx.get(f'{EVENTS}/events/{event_id}/organizers',headers=internal_headers(),timeout=5)
   if response.status_code==404:raise HTTPException(404,'Événement introuvable')
   response.raise_for_status()
   organizers=[str(x) for x in response.json()]
