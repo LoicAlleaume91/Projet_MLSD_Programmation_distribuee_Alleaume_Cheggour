@@ -16,9 +16,11 @@ puis conserves. Ils sont transmis a kubectl par l'entree standard (jamais en arg
 ne sont jamais affiches ni ecrits sur disque, et le Secret est cree avec create/replace,
 jamais avec apply (qui en garderait une copie lisible dans une annotation).
 
-Fichiers appliques : namespace.yaml, workloads.yaml, gateway.yaml, et la ConfigMap
-gateway-routes generee depuis ../gateway/nginx.conf (configuration de Loic, inchangee).
-Non appliques : ingress.yaml (remplace par la gateway), network-policy.yaml (plus tard).
+Fichiers appliques, dans cet ordre : namespace.yaml, ServiceAccount (workloads.yaml),
+network-policy.yaml (avant tout pod : jamais de periode sans isolation reseau), PostgreSQL,
+microservices et frontend (workloads.yaml), gateway.yaml avec la ConfigMap gateway-routes generee
+depuis ../gateway/nginx.conf (configuration de Loic, inchangee), puis cronjob.yaml (nettoyage).
+Non applique : ingress.yaml (remplace par la gateway).
 Uniquement la bibliotheque standard Python et kubectl.
 """
 import argparse
@@ -49,8 +51,10 @@ REQUIRED_PROBES = ("postgres", "events", "registrations", "users", "stats", "fro
 SUBST_NS = "default"  # namespace toujours present : validation en simulation quand le vrai est absent
 LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
 PSA_LABEL = "pod-security.kubernetes.io/enforce"
-EXCLUDED = (("ingress.yaml", "remplace par la gateway nginx (gateway.yaml)"),
-            ("network-policy.yaml", "prevu a l'etape de securisation"))
+EXCLUDED = (("ingress.yaml", "remplace par la gateway nginx (gateway.yaml)"),)
+NETPOL_FILE, CRON_FILE = "network-policy.yaml", "cronjob.yaml"
+DENY_ALL = "default-deny-all"
+CRON_NAME = "invitation-cleanup"
 
 VERIFIE, PARTIEL, NON_VERIFIE, EXCLU = "VERIFIE", "PARTIEL", "NON VERIFIE", "EXCLU"
 
@@ -186,6 +190,36 @@ def check_probes(deployments, report):
     return probes
 
 
+def pod_templates(items):
+    """(nom, spec de pod) pour chaque Deployment et CronJob : ce sont eux qui creent des Pods."""
+    out = []
+    for i in items:
+        if i["kind"] == "Deployment":
+            out.append((i["metadata"]["name"], i["spec"]["template"]))
+        elif i["kind"] == "CronJob":
+            out.append((i["metadata"]["name"], i["spec"]["jobTemplate"]["spec"]["template"]))
+    return out
+
+
+def check_netpols(netpols, templates, report):
+    """Refus total present, et chaque composant (label app) doit avoir SA politique dediee
+    (podSelector app=<nom>) : une politique partagee comme celle du DNS ne suffit pas, sinon le
+    composant serait coupe par le refus total. Controle statique avant toute application."""
+    if not netpols or any(n["kind"] != "NetworkPolicy" for n in netpols):
+        raise DeployError(f"{NETPOL_FILE} doit contenir uniquement des NetworkPolicy")
+    deny = find(netpols, "NetworkPolicy", DENY_ALL)
+    if deny is None or deny["spec"].get("podSelector") not in ({}, None) \
+            or sorted(deny["spec"].get("policyTypes", [])) != ["Egress", "Ingress"] \
+            or deny["spec"].get("ingress") or deny["spec"].get("egress"):
+        raise DeployError(f"{NETPOL_FILE} : la politique {DENY_ALL} (refus total Ingress et Egress) est absente ou modifiee")
+    covered = {(n["spec"].get("podSelector") or {}).get("matchLabels", {}).get("app") for n in netpols} - {None}
+    apps = {t["metadata"]["labels"]["app"] for _, t in templates}
+    missing = sorted(apps - covered)
+    if missing:
+        raise DeployError(f"{NETPOL_FILE} : aucune politique dediee (app=...) pour {', '.join(missing)} (coupe par {DENY_ALL})")
+    report.add(VERIFIE, f"Network Policies ({len(netpols)})", f"refus total {DENY_ALL} + flux explicites pour {', '.join(sorted(apps))}")
+
+
 def sha256(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -221,7 +255,8 @@ def preflight():
     if CTX not in contexts:
         raise DeployError(f"contexte kubectl inconnu : {CTX} (disponibles : {', '.join(contexts) or 'aucun'})")
     kubectl(["get", "--raw", "/version", "--request-timeout=15s"], timeout=30)
-    for f in (K8S_DIR / "namespace.yaml", K8S_DIR / "workloads.yaml", K8S_DIR / "gateway.yaml", LOIC_NGINX_CONF):
+    for f in (K8S_DIR / "namespace.yaml", K8S_DIR / "workloads.yaml", K8S_DIR / "gateway.yaml",
+              K8S_DIR / NETPOL_FILE, K8S_DIR / CRON_FILE, LOIC_NGINX_CONF):
         if not f.is_file():
             raise DeployError(f"fichier manquant : {f}")
     print(f"  kubectl present, contexte {CTX} joignable, manifestes et gateway/nginx.conf presents")
@@ -269,19 +304,19 @@ def restricted_active(report):
     return True, ""
 
 
-def psa_check(deployments, real_sa, report):
-    """Pod Security s'applique aux Pods, pas aux Deployments : un Pod equivalent a chaque modele
-    est soumis en dry-run. Sans le compte agenda-app (pas encore cree), 'default' le remplace,
-    car l'admission ServiceAccount passe avant Pod Security : c'est alors signale PARTIEL."""
+def psa_check(templates, real_sa, report):
+    """Pod Security s'applique aux Pods, pas aux Deployments ni aux CronJob : un Pod equivalent a
+    chaque modele est soumis en dry-run. Sans le compte agenda-app (pas encore cree), 'default' le
+    remplace, car l'admission ServiceAccount passe avant Pod Security : c'est alors signale PARTIEL."""
     pods = []
-    for d in deployments:
-        spec = copy.deepcopy(d["spec"]["template"]["spec"])
+    for name, tpl in templates:
+        spec = copy.deepcopy(tpl["spec"])
         if not real_sa:
             spec["serviceAccountName"] = "default"
         pods.append({"apiVersion": "v1", "kind": "Pod", "spec": spec,
-                     "metadata": {"name": f"psa-check-{d['metadata']['name']}", "namespace": NS}})
+                     "metadata": {"name": f"psa-check-{name}", "namespace": NS}})
     kubectl(["create", "--dry-run=server", "-f", "-"], stdin=as_list(pods))
-    what = f"Pods conformes a 'restricted' ({len(pods)} : {', '.join(d['metadata']['name'] for d in deployments)})"
+    what = f"Pods conformes a 'restricted' ({len(pods)} : {', '.join(n for n, _ in templates)})"
     if real_sa:
         report.add(VERIFIE, what, f"avec le vrai ServiceAccount {APP_SA}")
         report.add(VERIFIE, f"Reference au ServiceAccount {APP_SA} par les pods")
@@ -415,6 +450,12 @@ def main(argv=None):
     if [i["metadata"]["name"] for i in sa_items] != [APP_SA] or len(db) != len(DB_ITEMS):
         raise DeployError("workloads.yaml ne contient plus le ServiceAccount ou les ressources PostgreSQL attendus")
     probes = check_probes([i for i in workloads + gw_items if i["kind"] == "Deployment"], report)
+    netpols = load_items(NETPOL_FILE)
+    cron = load_items(CRON_FILE)
+    if [(i["kind"], i["metadata"]["name"]) for i in cron] != [("CronJob", CRON_NAME)]:
+        raise DeployError(f"{CRON_FILE} doit contenir uniquement le CronJob {CRON_NAME}")
+    templates = pod_templates(workloads + gw_items + cron)
+    check_netpols(netpols, templates, report)
     for f, why in EXCLUDED:
         report.add(EXCLU, f"k8s/{f} non applique", why)
 
@@ -444,14 +485,16 @@ def main(argv=None):
         report.add(VERIFIE, f"ServiceAccount {APP_SA}", "existant" if sa_present else "serait cree")
     else:
         print("  valide a l'etape suivante dans le namespace de substitution")
+    if not dry:  # isolation reseau en place avant le premier pod applicatif
+        print("  Network Policies (refus total + flux explicites) :")
+        apply_items(netpols, dry=False)
 
     step(4, "Validation serveur de toutes les ressources, avant toute creation")
-    rest = db + apps + gw_items
-    deployments = [i for i in rest if i["kind"] == "Deployment"]
+    rest = netpols + db + apps + gw_items + cron
     if present:
         apply_items(rest, dry=True)
-        report.add(VERIFIE, f"Schema et valeurs de {len(rest)} ressources", f"valides par le serveur dans {NS}")
-        psa_check(deployments, sa_present, report)
+        report.add(VERIFIE, f"Schema et valeurs de {len(rest)} ressources", f"valides par le serveur dans {NS} (dont {len(netpols)} NetworkPolicy et le CronJob)")
+        psa_check(templates, sa_present, report)
     else:
         validate_in_substitute(sa_items + rest, report)
         report.add(NON_VERIFIE, "Pods conformes a 'restricted'", f"{NS} et son label n'existent pas")
@@ -490,6 +533,12 @@ def main(argv=None):
     apply_items(gw_items, dry=False)
     wait_ready(["gateway"], a.timeout)
     report.add(VERIFIE, "Gateway prete (sonde /healthz)")
+    step(9, f"CronJob {CRON_NAME} (nettoyage quotidien des invitations)")
+    apply_items(cron, dry=False)
+    sched = cron[0]["spec"]
+    report.add(VERIFIE, f"CronJob {CRON_NAME} applique", f"planification '{sched['schedule']}' ({sched.get('timeZone', 'UTC')})")
+    report.add(NON_VERIFIE, f"Execution du nettoyage",
+               f"kubectl --context {CTX} create job -n {NS} --from=cronjob/{CRON_NAME} {CRON_NAME}-manuel")
     report.add(NON_VERIFIE, "Acces depuis la machine",
                f"kubectl --context {CTX} port-forward -n {NS} svc/gateway 8080:80, puis http://localhost:8080")
 

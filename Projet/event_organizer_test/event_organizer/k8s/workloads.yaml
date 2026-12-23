@@ -62,7 +62,7 @@ spec:
    securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
    containers:
    - name: events
-     image: loicalleaume/event-organizer:events
+     image: racha000/event-organizer:events-v2
      ports: [{containerPort: 8000}]
      readinessProbe: {httpGet: {path: /health, port: 8000}, initialDelaySeconds: 3, periodSeconds: 5, timeoutSeconds: 2, failureThreshold: 3}
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
@@ -94,7 +94,7 @@ spec:
    securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
    containers:
    - name: registrations
-     image: loicalleaume/event-organizer:registrations
+     image: racha000/event-organizer:registrations-v2
      ports: [{containerPort: 8000}]
      readinessProbe: {httpGet: {path: /health, port: 8000}, initialDelaySeconds: 3, periodSeconds: 5, timeoutSeconds: 2, failureThreshold: 3}
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
@@ -127,7 +127,7 @@ spec:
    securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
    containers:
    - name: users
-     image: racha000/event-organizer:users
+     image: racha000/event-organizer:users-v2
      ports: [{containerPort: 8000}]
      readinessProbe: {httpGet: {path: /health, port: 8000}, initialDelaySeconds: 3, periodSeconds: 5, timeoutSeconds: 2, failureThreshold: 3}
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
@@ -159,7 +159,7 @@ spec:
    securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
    containers:
    - name: stats
-     image: loicalleaume/event-organizer:stats
+     image: racha000/event-organizer:stats-v2
      ports: [{containerPort: 8000}]
      readinessProbe: {httpGet: {path: /health, port: 8000}, initialDelaySeconds: 3, periodSeconds: 5, timeoutSeconds: 2, failureThreshold: 3}
      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}

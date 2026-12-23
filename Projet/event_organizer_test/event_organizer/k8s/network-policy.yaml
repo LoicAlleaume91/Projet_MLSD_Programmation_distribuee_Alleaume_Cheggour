@@ -1,17 +1,109 @@
+# Network Policies du namespace agenda : refus total par defaut, puis flux strictement necessaires.
+# CNI kindnet (Docker Desktop, mode kind) : les NetworkPolicy sont appliquees (kube-network-policies).
+# Les sondes du kubelet et le port-forward ne sont pas filtres (trafic du noeud / interne au pod).
+# Ordre : autorisations d'abord, refus total en dernier, pour eviter toute coupure a l'application.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: {name: default-deny, namespace: agenda}
-spec: {podSelector: {}, policyTypes: [Ingress, Egress]}
+metadata: {name: allow-dns-egress, namespace: agenda}
+spec:
+ # Pods qui resolvent des noms de Services ; frontend et postgres n'appellent personne.
+ podSelector: {matchExpressions: [{key: app, operator: In, values: [gateway, users, events, registrations, stats, invitation-cleanup]}]}
+ policyTypes: [Egress]
+ egress:
+ - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+   ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: {name: allow-app, namespace: agenda}
+metadata: {name: gateway, namespace: agenda}
 spec:
- podSelector: {}
+ # Seul point d'entree, uniquement sur 8080 (le port 80 interne de nginx n'est pas joignable).
+ podSelector: {matchLabels: {app: gateway}}
  policyTypes: [Ingress, Egress]
- ingress:
- - from: [{podSelector: {}}, {namespaceSelector: {}}]
+ ingress: [{ports: [{protocol: TCP, port: 8080}]}]
  egress:
- - to: [{podSelector: {}}]
- - to: [{namespaceSelector: {}}]
-   ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+ - to: [{podSelector: {matchLabels: {app: frontend}}}]
+   ports: [{protocol: TCP, port: 80}]
+ - to: [{podSelector: {matchExpressions: [{key: app, operator: In, values: [users, events, registrations, stats]}]}}]
+   ports: [{protocol: TCP, port: 8000}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: frontend, namespace: agenda}
+spec:
+ podSelector: {matchLabels: {app: frontend}}
+ policyTypes: [Ingress, Egress]
+ ingress: [{from: [{podSelector: {matchLabels: {app: gateway}}}], ports: [{protocol: TCP, port: 80}]}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: users, namespace: agenda}
+spec:
+ # Entrees : gateway, registrations (resume interne). Sorties : purge du compte, base.
+ podSelector: {matchLabels: {app: users}}
+ policyTypes: [Ingress, Egress]
+ ingress: [{from: [{podSelector: {matchExpressions: [{key: app, operator: In, values: [gateway, registrations]}]}}], ports: [{protocol: TCP, port: 8000}]}]
+ egress:
+ - to: [{podSelector: {matchExpressions: [{key: app, operator: In, values: [registrations, events]}]}}]
+   ports: [{protocol: TCP, port: 8000}]
+ - to: [{podSelector: {matchLabels: {app: postgres}}}]
+   ports: [{protocol: TCP, port: 5432}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: events, namespace: agenda}
+spec:
+ # Sortie vers registrations : controle d'acces aux evenements prives (/internal/events/.../members).
+ podSelector: {matchLabels: {app: events}}
+ policyTypes: [Ingress, Egress]
+ ingress: [{from: [{podSelector: {matchExpressions: [{key: app, operator: In, values: [gateway, registrations, stats, users]}]}}], ports: [{protocol: TCP, port: 8000}]}]
+ egress:
+ - to: [{podSelector: {matchLabels: {app: postgres}}}]
+   ports: [{protocol: TCP, port: 5432}]
+ - to: [{podSelector: {matchLabels: {app: registrations}}}]
+   ports: [{protocol: TCP, port: 8000}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: registrations, namespace: agenda}
+spec:
+ podSelector: {matchLabels: {app: registrations}}
+ policyTypes: [Ingress, Egress]
+ ingress: [{from: [{podSelector: {matchExpressions: [{key: app, operator: In, values: [gateway, stats, users, events]}]}}], ports: [{protocol: TCP, port: 8000}]}]
+ egress:
+ - to: [{podSelector: {matchExpressions: [{key: app, operator: In, values: [events, users]}]}}]
+   ports: [{protocol: TCP, port: 8000}]
+ - to: [{podSelector: {matchLabels: {app: postgres}}}]
+   ports: [{protocol: TCP, port: 5432}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: stats, namespace: agenda}
+spec:
+ podSelector: {matchLabels: {app: stats}}
+ policyTypes: [Ingress, Egress]
+ ingress: [{from: [{podSelector: {matchLabels: {app: gateway}}}], ports: [{protocol: TCP, port: 8000}]}]
+ egress: [{to: [{podSelector: {matchExpressions: [{key: app, operator: In, values: [events, registrations]}]}}], ports: [{protocol: TCP, port: 8000}]}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: postgres, namespace: agenda}
+spec:
+ # Base joignable uniquement par les 3 services qui l'utilisent et par le CronJob de nettoyage.
+ podSelector: {matchLabels: {app: postgres}}
+ policyTypes: [Ingress, Egress]
+ ingress: [{from: [{podSelector: {matchExpressions: [{key: app, operator: In, values: [users, events, registrations, invitation-cleanup]}]}}], ports: [{protocol: TCP, port: 5432}]}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: invitation-cleanup, namespace: agenda}
+spec:
+ # Job de nettoyage : aucune entree, sortie vers PostgreSQL uniquement (+ DNS, politique allow-dns-egress).
+ podSelector: {matchLabels: {app: invitation-cleanup}}
+ policyTypes: [Ingress, Egress]
+ egress: [{to: [{podSelector: {matchLabels: {app: postgres}}}], ports: [{protocol: TCP, port: 5432}]}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny-all, namespace: agenda}
+spec: {podSelector: {}, policyTypes: [Ingress, Egress]}
